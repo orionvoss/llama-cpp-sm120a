@@ -1,4 +1,4 @@
-name: Build llama.cpp Windows SM120a
+name: Build llama.cpp Windows SM120a Server
 
 on:
   workflow_dispatch:
@@ -8,6 +8,11 @@ on:
         required: true
         default: 'b13129'
         type: string
+      upload_cuda_runtime:
+        description: Upload CUDA 13.5 runtime DLLs separately
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -53,6 +58,8 @@ jobs:
             -DGGML_CUDA_GRAPHS=ON ^
             -DGGML_CUDA_FA=ON ^
             -DGGML_CUDA_FA_ALL_QUANTS=OFF ^
+            -DGGML_CUDA_FA_QUANTS=q8_0-q8_0 ^
+            -DGGML_CUDA_COMPRESSION_MODE=size ^
             -DGGML_CUDA_NCCL=OFF ^
             -DLLAMA_BUILD_COMMON=ON ^
             -DLLAMA_BUILD_TOOLS=ON ^
@@ -63,7 +70,7 @@ jobs:
             -DLLAMA_BUILD_EXAMPLES=OFF ^
             -DLLAMA_OPENSSL=OFF
           if errorlevel 1 exit /b 1
-          cmake --build build --target llama-server llama-bench --parallel 2
+          cmake --build build --target llama-server --parallel 2
           if errorlevel 1 exit /b 1
 
       - name: Package binaries and CUDA runtime
@@ -74,10 +81,10 @@ jobs:
           $bin = Join-Path $src 'build/bin'
           $app = New-Item -ItemType Directory -Force -Path 'dist/app'
           $runtime = New-Item -ItemType Directory -Force -Path 'dist/cuda'
-          foreach ($exe in @('llama-server.exe', 'llama-bench.exe')) {
-            Copy-Item (Join-Path $bin $exe) $app.FullName
-          }
-          Copy-Item (Join-Path $bin '*.dll') $app.FullName
+          Copy-Item (Join-Path $bin 'llama-server.exe') $app.FullName
+          Get-ChildItem -LiteralPath $bin -Filter '*.dll' -File |
+            Where-Object { $_.Name -notlike '*bench*' } |
+            Copy-Item -Destination $app.FullName
           Copy-Item (Join-Path $src 'LICENSE') $app.FullName
           git -C $src rev-parse HEAD | Set-Content (Join-Path $app.FullName 'commit.txt')
           foreach ($name in @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) {
@@ -99,6 +106,7 @@ jobs:
           retention-days: 7
 
       - name: Upload CUDA runtime separately
+        if: ${{ inputs.upload_cuda_runtime }}
         uses: actions/upload-artifact@v4
         with:
           name: cuda-13.5-runtime-win-x64

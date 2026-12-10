@@ -1,0 +1,107 @@
+name: Build llama.cpp Windows SM120a
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: 'llama.cpp tag or commit'
+        required: true
+        default: 'b13129'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout llama.cpp
+        uses: actions/checkout@v6
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ inputs.llama_ref }}
+          path: llama.cpp
+          persist-credentials: false
+
+      - name: Install CUDA 13.5 (upstream setup)
+        uses: ./llama.cpp/.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '13.5'
+          cuda_arch: x64
+
+      - name: Configure and build
+        working-directory: llama.cpp
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          if errorlevel 1 exit /b 1
+          nvcc --version
+          if errorlevel 1 exit /b 1
+          cmake -S . -B build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_CUDA_ARCHITECTURES=120a-real ^
+            -DBUILD_SHARED_LIBS=ON ^
+            -DGGML_BACKEND_DL=OFF ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_CPU_ALL_VARIANTS=OFF ^
+            -DGGML_AVX=ON ^
+            -DGGML_AVX2=ON ^
+            -DGGML_AVX512=OFF ^
+            -DGGML_CUDA=ON ^
+            -DGGML_CUDA_GRAPHS=ON ^
+            -DGGML_CUDA_FA=ON ^
+            -DGGML_CUDA_FA_ALL_QUANTS=OFF ^
+            -DGGML_CUDA_NCCL=OFF ^
+            -DLLAMA_BUILD_COMMON=ON ^
+            -DLLAMA_BUILD_TOOLS=ON ^
+            -DLLAMA_BUILD_SERVER=ON ^
+            -DLLAMA_BUILD_APP=OFF ^
+            -DLLAMA_BUILD_UI=OFF ^
+            -DLLAMA_BUILD_TESTS=OFF ^
+            -DLLAMA_BUILD_EXAMPLES=OFF ^
+            -DLLAMA_OPENSSL=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --target llama-server llama-bench --parallel 2
+          if errorlevel 1 exit /b 1
+
+      - name: Package binaries and CUDA runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = Join-Path $PWD 'llama.cpp'
+          $bin = Join-Path $src 'build/bin'
+          $app = New-Item -ItemType Directory -Force -Path 'dist/app'
+          $runtime = New-Item -ItemType Directory -Force -Path 'dist/cuda'
+          foreach ($exe in @('llama-server.exe', 'llama-bench.exe')) {
+            Copy-Item (Join-Path $bin $exe) $app.FullName
+          }
+          Copy-Item (Join-Path $bin '*.dll') $app.FullName
+          Copy-Item (Join-Path $src 'LICENSE') $app.FullName
+          git -C $src rev-parse HEAD | Set-Content (Join-Path $app.FullName 'commit.txt')
+          foreach ($name in @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')) {
+            $dll = Get-ChildItem -LiteralPath (Join-Path $env:CUDA_PATH 'bin') -Filter $name -Recurse -File | Select-Object -First 1
+            if (-not $dll) { throw "Missing CUDA runtime: $name" }
+            Copy-Item $dll.FullName $runtime.FullName
+          }
+          $env:PATH = "$($runtime.FullName);$env:PATH"
+          & (Join-Path $app.FullName 'llama-server.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Server version check failed' }
+          Get-ChildItem dist -Recurse -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload minimal llama.cpp
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-win-x64-sm120a
+          path: dist/app/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload CUDA runtime separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuda-13.5-runtime-win-x64
+          path: dist/cuda/
+          if-no-files-found: error
+          retention-days: 7
